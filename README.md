@@ -37,13 +37,15 @@ Supabase `service_role`은 Edge Function 서버 환경에서만 사용합니다.
 1. Node.js 22 이상 설치
 2. `npm install`
 3. PowerShell에서 `Copy-Item .env.example .env`로 설정 파일을 복사하고 `.env`에 Supabase URL과 publishable key 입력
-4. Supabase SQL Editor에서 `supabase/migrations/001_initial.sql` 실행
-5. Supabase Dashboard의 **Edge Functions → Secrets**에서 `REFRESH_SECRET`을 긴 임의 값으로 추가
-6. Supabase CLI에 로그인하고 프로젝트에 연결한 뒤 Edge Functions 배포:
+4. Supabase CLI에 로그인하고 프로젝트에 연결한 뒤 `npx supabase db push --remote=YOUR_PROJECT_REF`를 실행해 모든 마이그레이션을 순서대로 적용합니다.
+5. 긴 임의 `REFRESH_SECRET`을 하나 생성해 Supabase 서버 비밀값과 Cron Vault에 같은 값을 사용합니다.
+6. Edge Functions 배포:
 
 ```sh
 npx supabase login
 npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase db push --remote=YOUR_PROJECT_REF
+npx supabase secrets set REFRESH_SECRET="YOUR_LONG_RANDOM_SECRET" --remote=YOUR_PROJECT_REF
 npx supabase functions deploy steam-search
 npx supabase functions deploy steam-register
 npx supabase functions deploy refresh-recommendations

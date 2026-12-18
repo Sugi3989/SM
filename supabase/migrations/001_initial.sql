@@ -108,7 +108,7 @@ begin
  if exists(select 1 from jsonb_array_elements(p_rows) as x(value) join registered_games r on r.app_id=(x.value->>'app_id')::bigint) then raise exception 'Registered games cannot be recommended'; end if;
  insert into recommendation_history(app_id,category_id,recommended_on)
  select (x.value->>'app_id')::bigint,(x.value->>'category_id')::uuid,p_day from jsonb_array_elements(p_rows) as x(value);
- delete from daily_recommendations;
+ delete from daily_recommendations where app_id is not null;
  insert into daily_recommendations(app_id,category_id,day,position,is_new_release,fallback_level)
  select (x.value->>'app_id')::bigint,(x.value->>'category_id')::uuid,p_day,(x.value->>'position')::integer,coalesce((x.value->>'is_new_release')::boolean,false),coalesce((x.value->>'fallback_level')::integer,0)
  from jsonb_array_elements(p_rows) as x(value);
