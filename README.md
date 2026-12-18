@@ -1,0 +1,102 @@
+# 플레이 대기실 — Steam 게임 목록
+
+Steam 게임 URL/검색으로 등록하고, 모든 방문자에게 공유되는 목록을 정렬·관리하는 GitHub Pages + Supabase 웹앱의 초기 구현입니다.
+
+## 현재 구현 범위
+
+- 어두운 반응형 화면, Steam 게임 검색 및 URL 등록, Steam 상세정보를 불러와 등록, App ID 중복 방지
+- 등록자 이름 편집, 삭제 확인, PC 드래그 및 모바일 터치 재정렬
+- 목록/카테고리/추천 테이블 및 공개 접근 정책, Supabase 실시간 변경 구독
+- GitHub Pages 배포 workflow
+- 등록 시 추천 목록에서 App ID 제거, 기본 카테고리 삭제 방지
+- Steam 검색 결과와 저장된 카탈로그에서 최대 60개 후보 갱신, 리뷰 집계와 최근 리뷰 최대 20개 표본 수집
+- 서버 함수의 multiplayer 필수 검증, 리뷰/한국어 조건 완화 단계, 추천 가중치·재추천 이력, 신작 우선 배정
+- 최근 리뷰 표본 SHA-256이 바뀌지 않으면 피지컬 휴리스틱 결과 재사용
+- 추천 이력은 게임별 누적 횟수와 최근 추천일로 집계해 오래된 이력이 잘리지 않도록 처리
+- 추천 결과 전체를 DB 트랜잭션으로 교체하고 실패 기록을 남기는 갱신 함수, KST 자정 Cron SQL 설정
+
+**전체 지시서 완료 상태는 아닙니다.** 추천 후보는 Storefront 검색어 8개와 기존 카탈로그에서 최대 60개만 추출하는 제한된 표본입니다. Steam의 완전한 게임 카탈로그가 아니며, 조건을 만족하는 게임이 없는 카테고리는 10개보다 적게 표시될 수 있습니다. 장르 분류는 Steam 장르·상점 설명의 규칙 기반 근사치입니다. 피지컬 평가는 최근 리뷰 20개 안의 조작 관련 단어를 세는 저신뢰도 휴리스틱이며 AI 의미 분석이 아닙니다. 더 나은 분석을 위해 API 제공자 및 비용을 정하는 작업이 남아 있습니다. Steam Storefront `appdetails`, `storesearch` 호출에는 안정된 공개 스키마나 공개 호출량 약정이 확인되지 않으므로 운영 전 부하와 실패를 검증해야 합니다.
+
+## 데이터 흐름
+
+```text
+브라우저 (GitHub Pages)
+  ├─ Steam 검색 → Supabase Edge Function → Steam Storefront 검색
+  ├─ 게임 등록 → Supabase Edge Function → Steam appdetails (KR/Korean)
+  │                              └→ service-role 전용 DB RPC → catalog + registered_games
+  └─ 목록/공개 이름·순서·카테고리 → Supabase (anon/publishable key + RLS)
+
+자동 추천: Supabase Cron (KST 00:00) → 서버 함수 → 후보/Steam 데이터 갱신
+           → multiplayer·조건 검증 → DB 트랜잭션으로 추천 목록 일괄 교체
+```
+
+Supabase `service_role`은 Edge Function 서버 환경에서만 사용합니다. 브라우저에는 프로젝트 URL과 publishable/anon 키만 들어갑니다. 이 앱은 로그인·CAPTCHA·관리자 제한 없이 동작하도록 공개 수정 권한을 주기 때문에 누구나 이름/순서/삭제/카테고리를 바꿀 수 있습니다. 지시서의 무제한 공개 사용 조건과 맞춘 정책이지만 악의적 변경을 막지 못하며, 실서비스 공개 전에 허용할 위험으로 받아들일지 결정해야 합니다. `refresh_runs`는 공개 정책이 없으므로 비공개로 유지됩니다.
+
+## 로컬 실행
+
+1. Node.js 22 이상 설치
+2. `npm install`
+3. PowerShell에서 `Copy-Item .env.example .env`로 설정 파일을 복사하고 `.env`에 Supabase URL과 publishable key 입력
+4. Supabase SQL Editor에서 `supabase/migrations/001_initial.sql` 실행
+5. Supabase Dashboard의 **Edge Functions → Secrets**에서 `REFRESH_SECRET`을 긴 임의 값으로 추가
+6. Supabase CLI에 로그인하고 프로젝트에 연결한 뒤 Edge Functions 배포:
+
+```sh
+npx supabase login
+npx supabase link --project-ref YOUR_PROJECT_REF
+npx supabase functions deploy steam-search
+npx supabase functions deploy steam-register
+npx supabase functions deploy refresh-recommendations
+npm run dev
+```
+
+Supabase Edge Function 환경의 `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`는 플랫폼 기본 서버 환경변수로 제공되어야 합니다. 서비스 키는 GitHub Actions 변수나 `.env`에 넣지 않습니다. 클라이언트 `VITE_` 변수는 빌드 결과에 공개됩니다.
+
+로컬 단위 테스트는 `npm test`, 정적 사이트 빌드는 `npm run build`로 확인합니다.
+
+## GitHub Pages 배포
+
+1. GitHub에서 새 저장소를 만들고 이 폴더의 파일을 `main` 브랜치에 올립니다.
+2. 저장소 **Settings → Pages → Build and deployment → Source**에서 **GitHub Actions**를 선택합니다.
+3. 현재 workflow에는 이 프로젝트의 URL과 publishable 키가 지정되어 있습니다. 두 값은 브라우저에 노출되는 공개 키입니다. 프로젝트 키를 바꾸면 `.github/workflows/pages.yml`도 수정합니다.
+4. `.github/workflows/pages.yml`을 포함해 `main`에 푸시하거나 **Actions → Deploy site to GitHub Pages → Run workflow**를 실행합니다.
+5. **Settings → Pages**에서 방문 주소를 확인합니다. 현재 저장소 기준 주소는 `https://sugi3989.github.io/SM/`입니다.
+
+## 서비스·비용 참고
+
+- GitHub Pages/Actions: 정적 사이트 배포와 빌드. 공개 저장소의 일반 사용량은 무료 범위에 속하지만 사용량/정책은 계정과 시점에 따라 확인해야 합니다.
+- Supabase: Postgres, Realtime, Edge Functions 및 추후 Cron. 무료 플랜 제한을 초과하거나 장기 미사용 프로젝트를 운영할 때 유료 플랜이 필요할 수 있습니다.
+- Steam: 상품 상세/검색은 Storefront 요청을 사용하고, 리뷰 집계와 최대 20개 표본은 공식 `IUserReviewsService/GetAppReviews`를 사용합니다. 리뷰 호출은 키 없이도 가능하지만 Steam이 더 낮은 공유 호출 한도와 HTTP 429 제한을 명시하므로 호출량을 제한하고 재시도합니다. Storefront 검색에는 완전한 카탈로그나 고정 호출량 보장이 없습니다.
+- AI 분석 제공자는 선정하지 않았고 API 키/비용은 현재 없습니다. 추후 리뷰의 대표 표본과 변경 감지, 결과 저장 방식을 정한 뒤 서버 측 비밀 키로 연결해야 합니다.
+
+### 매일 추천 갱신 설정
+
+1. Supabase Dashboard → **Database → Extensions**에서 `pg_cron`과 `pg_net`을 켭니다. **Vault**에서 `project_url`과 `refresh_secret`을 저장합니다. `refresh_secret`은 Edge Function Secrets의 `REFRESH_SECRET`에 등록한 값과 같아야 합니다.
+2. Vault를 SQL로 설정하려면 SQL Editor에서 아래를 실행합니다. 두 번째 값은 본인이 생성한 긴 임의 문자열로 바꿉니다.
+
+```sql
+select vault.create_secret('https://YOUR_PROJECT_REF.supabase.co', 'project_url');
+select vault.create_secret('YOUR_LONG_RANDOM_SECRET', 'refresh_secret');
+```
+
+3. SQL Editor에서 `supabase/cron.sql`을 실행합니다. 매일 15:00 UTC, 즉 KST 00:00에 실행하도록 설정되어 있습니다.
+4. Dashboard → **Integrations → Cron** 및 **Edge Functions → refresh-recommendations → Logs**에서 실행 여부를 확인합니다. 실패하면 이전 카탈로그와 추천 목록은 트랜잭션 교체 전 상태로 남고, 다음 날 다시 시도합니다.
+
+완성형 배포 전에 남은 작업:
+
+1. 제한된 검색 후보 편향을 줄일 Steam 허용 범위의 더 나은 후보 수집 방안과 호출량 검증
+2. 리뷰 휴리스틱을 의미 분석으로 바꿀 경우 AI 제공자 선택, 표본 기준, 비용·비밀 키 설정 및 재분석 정책 결정
+3. SQL RPC 동시 등록·정렬, 잘못된 API 응답, 스케줄 실패, UI 동작에 대한 테스트 및 모바일 실기기 확인
+
+Steam 후보 데이터는 먼저 모두 수집한 뒤 카탈로그 갱신, 추천 이력 저장, 추천 목록 교체를 하나의 데이터베이스 RPC 트랜잭션으로 반영합니다. 수집 또는 DB 반영에 실패하면 직전 카탈로그와 추천 목록이 유지되고 실패 기록을 남깁니다. Steam 호출 자체는 최대 3회 지수형 대기로 재시도하고 무한 재시도하지 않습니다.
+
+할인 종료 시각은 현재 Steam appdetails 결과에서 신뢰할 수 있게 받지 못하므로 저장하지 않습니다. 추천 화면에 실제 리뷰 값이 없는 경우 수치를 만들어 표시하지 않도록 카탈로그에서 빈 값으로 취급합니다.
+
+## 확인 결과
+
+- `npm run build`: 통과 (Vite production build)
+- `npm test`: 추천 조건·완화 순서·신작 우선순위·중복 방지·정렬·재추천/피지컬 가중치 단위 테스트 통과
+- Steam 공개 API 스모크 확인: 한국어 Storefront 검색, KRW 가격/한국어 장르·출시일·멀티플레이 카테고리, 새 리뷰 API의 전체 집계와 20개 표본 형식을 실제 읽기 전용 요청으로 확인
+- 로컬 브라우저: 데스크톱 기본 화면과 모바일 폭, 추천 탭의 장르 선택창 확인
+- 아직 수행하지 못한 검증: Supabase SQL 적용/RPC·RLS, Edge Function 런타임 실행, 실제 등록·정렬·추천 데이터 end-to-end, 모바일 터치 실기기
+- 이 작업공간에 Deno/Supabase CLI와 연결된 Supabase 프로젝트가 없어 Edge Function 런타임 및 SQL 실행은 검증하지 못했습니다. 배포 전에 사용자 프로젝트에서 마이그레이션을 적용하고 실제 스케줄을 수동 실행해 로그를 확인해야 합니다.

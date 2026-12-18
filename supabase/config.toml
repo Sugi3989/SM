@@ -1,0 +1,6 @@
+[functions.steam-search]
+verify_jwt = false
+[functions.steam-register]
+verify_jwt = false
+[functions.refresh-recommendations]
+verify_jwt = false
