@@ -55,7 +55,14 @@ Deno.serve(async (request) => {
       reviews: reviewResult.reviews,
       review_count: reviewCount,
       positive_percent: positivePercent,
-    }], categoryNames);
+    }], categoryNames, async () => {
+      const response = await fetch(`${supabaseUrl}/rest/v1/rpc/reserve_openrouter_request`, {
+        method: 'POST', headers: { ...dbHeaders, 'Content-Type': 'application/json' }, body: '{}',
+      });
+      if (!response.ok) throw new Error('Could not reserve the daily OpenRouter request allowance.');
+      const result = await response.json();
+      return !!result?.allowed;
+    });
     analysis = aiResult.results.get(app_id) || null;
     const physicalFallback = assessPhysicality(reviewResult.reviews);
     const price = detail.price_overview || null;

@@ -68,19 +68,26 @@ export async function fetchSteamReviewSample(appId: number): Promise<{ reviews: 
 export async function analyzeGames(
   games: GameForAnalysis[],
   categories: string[],
-): Promise<{ results: Map<number, GameAnalysis>; failedBatches: number }> {
+  reserveRequest?: () => Promise<boolean>,
+): Promise<{ results: Map<number, GameAnalysis>; failedBatches: number; requestLimitReached: boolean }> {
   const apiKey = Deno.env.get('OPENROUTER_API_KEY');
   const results = new Map<number, GameAnalysis>();
-  if (!apiKey || games.length === 0) return { results, failedBatches: games.length ? 1 : 0 };
+  if (!apiKey || games.length === 0) return { results, failedBatches: games.length ? 1 : 0, requestLimitReached: false };
 
   const batches: GameForAnalysis[][] = [];
   for (let i = 0; i < games.length; i += BATCH_SIZE) batches.push(games.slice(i, i + BATCH_SIZE));
   let next = 0;
   let failedBatches = 0;
+  let requestLimitReached = false;
   await Promise.all(Array.from({ length: Math.min(PARALLEL_BATCHES, batches.length) }, async () => {
     while (next < batches.length) {
+      if (requestLimitReached) break;
       const batch = batches[next++];
       try {
+        if (reserveRequest && !await reserveRequest()) {
+          requestLimitReached = true;
+          continue;
+        }
         const parsed = await requestBatch(apiKey, batch, categories);
         for (const item of parsed) results.set(item.app_id, item);
       } catch (error) {
@@ -89,7 +96,7 @@ export async function analyzeGames(
       }
     }
   }));
-  return { results, failedBatches };
+  return { results, failedBatches, requestLimitReached };
 }
 
 async function requestBatch(apiKey: string, games: GameForAnalysis[], categories: string[]): Promise<GameAnalysis[]> {
