@@ -184,28 +184,19 @@ Deno.serve(async (request) => {
       savedGames.set(game.app_id, catalogRow);
     }
     async function scanCandidates(batch: any[]) {
-      // Fetch review summaries in small groups for latency, then evaluate candidates in random order.
-      for (let offset = 0; offset < batch.length && !isComplete() && !requestLimitReached; offset += 10) {
-        const chunk = batch.slice(offset, offset + 10);
-        const hydrated = await pool(chunk, 4, async (candidate) => {
-          if (!candidate.categoryIds.some((id: string) => (counts().get(id) || 0) < 10)) return null;
-          try { return await hydrate(candidate); } catch (error) {
-            console.warn(`Steam review check failed for ${candidate.app_id}: ${error instanceof Error ? error.message : 'unknown error'}`);
-            return null;
-          }
-        });
-        for (let index = 0; index < chunk.length; index++) {
-          if (isComplete() || requestLimitReached) break;
-          const candidate = chunk[index]; const game = hydrated[index];
-          const openCategories = candidate.categoryIds.filter((id: string) => (counts().get(id) || 0) < 10);
-          if (!game || !openCategories.length) continue;
-          inspected.push({ candidate, metrics: {
-            multiplayer: game.multiplayer, review_count: game.review_count, positive_percent: game.positive_percent, korean_supported: game.korean_supported,
-          } });
-          if (meetsLevel(game, 0)) {
-            await addRecommendation(game, candidate, openCategories[0], 0);
-          }
+      for (const candidate of batch) {
+        if (isComplete() || requestLimitReached) break;
+        const openCategories = candidate.categoryIds.filter((id: string) => (counts().get(id) || 0) < 10);
+        if (!openCategories.length) continue;
+        let game: any;
+        try { game = await hydrate(candidate); } catch (error) {
+          console.warn(`Steam review check failed for ${candidate.app_id}: ${error instanceof Error ? error.message : 'unknown error'}`);
+          continue;
         }
+        inspected.push({ candidate, metrics: {
+          multiplayer: game.multiplayer, review_count: game.review_count, positive_percent: game.positive_percent, korean_supported: game.korean_supported,
+        } });
+        if (meetsLevel(game, 0)) await addRecommendation(game, candidate, openCategories[0], 0);
       }
     }
     await scanCandidates(candidates);
