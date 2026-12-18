@@ -65,21 +65,10 @@ function SearchBox({ onSelect, disabled }) {
   </div>;
 }
 
-function DifficultyBadges({ game }) {
-  if (game.physical_difficulty == null && game.control_difficulty == null) return null;
-  return <div className="difficulty-badges" aria-label="AI 난이도 평가">
-    {game.physical_difficulty != null && <span>피지컬 {game.physical_difficulty}/5</span>}
-    {game.control_difficulty != null && <span>조작 {game.control_difficulty}/5</span>}
-  </div>;
-}
-
 function AiDetails({ game, compact = false }) {
-  const tags = game.ai_genre_tags || [];
   return <div className={compact ? 'ai-details compact' : 'ai-details'}>
-    {tags.length > 0 && <p className="ai-tags">AI 장르 · {tags.join(' · ')}</p>}
     {game.ai_summary && <p className="ai-summary">{game.ai_summary}</p>}
-    {game.ai_review_summary && <p className="ai-review"><b>리뷰 요약</b> · {game.ai_review_summary}<small>최근 리뷰 표본 기반</small></p>}
-    <DifficultyBadges game={game} />
+    {game.ai_review_summary && <p className="ai-review"><b>리뷰 요약</b> · {game.ai_review_summary}</p>}
   </div>;
 }
 
@@ -111,7 +100,6 @@ function RecommendationCard({ recommendation, onRegister, disabled }) {
     <div className="recommend-body">
       <div className="badges">
         {recommendation.is_new_release && <span className="new">신작!</span>}
-        {recommendation.fallback_level > 0 && <span className="fallback">완화 조건</span>}
         {game.korean_supported === false && <span className="fallback">한국어 미지원</span>}
       </div>
       <h4>{game.name || `App ${recommendation.app_id}`}</h4>
@@ -243,15 +231,15 @@ function App() {
 
   return <main>
     <header>
-      <div className="brand"><div className="logo"><Gamepad2 /></div><div><b>플레이 대기실</b><small>Steam 게임 라이브러리</small></div></div>
+      <div className="brand"><div className="logo"><Gamepad2 /></div><div><b>게임 목록 메모장</b><small>Steam 게임 라이브러리</small></div></div>
       <div className="header-note"><span className="live-dot" />공유 목록 <b>모두와 동기화</b></div>
     </header>
     <section className="hero">
-      <div><span className="eyebrow">YOUR NEXT ADVENTURE</span><h1>언젠가 플레이할 게임,<br /><em>여기에 모아두세요.</em></h1><p>Steam 게임을 모으고, 매일 새로운 멀티플레이 게임을 발견하세요.</p></div>
+      <div><span className="hero-kicker">스팀 게임 기준</span><h1>언젠가 할 게임 목록</h1></div>
       <div className="hero-mark"><Gamepad2 size={100} /><Sparkles size={28} /></div>
     </section>
     <section className="add-panel">
-      <div className="panel-heading"><div><span className="eyebrow">게임 등록</span><h2>어떤 게임을 담아둘까요?</h2></div><span className="steam-pill">STEAM</span></div>
+      <div className="panel-heading"><div><span className="eyebrow">게임 등록</span><h2>언젠가 할 게임 담아두기</h2></div><span className="steam-pill">STEAM</span></div>
       <div className="add-methods"><SteamUrl onSelect={register} disabled={busy} /><div className="or">또는</div><SearchBox onSelect={register} disabled={busy} /></div>
     </section>
     {notice && <div className="notice" role="status"><AlertCircle size={17} />{notice}<button onClick={() => setNotice('')}>닫기</button></div>}
@@ -260,7 +248,7 @@ function App() {
       <button className={tab === 'recommendations' ? 'active' : ''} onClick={() => setTab('recommendations')}>오늘의 추천 <span>{recommendations.length}</span></button>
     </nav>
     {tab === 'library' ? <section>
-      <div className="section-title"><div><h2>등록된 게임</h2><p>드래그해 모두에게 보이는 순서를 바꿔보세요</p></div><span>{games.length} GAMES</span></div>
+      <div className="section-title"><div><h2>등록된 게임</h2><p>점자 표시를 드래그하여 순서 변경</p></div><span>{games.length} GAMES</span></div>
       {!supabase && <div className="setup-card">시작하려면 Supabase 프로젝트를 만들고 제공된 SQL을 적용한 다음 <code>.env</code>에 접속 정보를 입력하세요.</div>}
       {loading ? <p className="empty">불러오는 중…</p> : games.length === 0
         ? <div className="empty"><Gamepad2 size={34} /><b>아직 등록된 게임이 없어요</b><span>위 입력창에서 첫 게임을 추가해보세요.</span></div>
