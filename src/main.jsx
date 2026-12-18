@@ -258,7 +258,7 @@ function App() {
           </SortableContext>
         </DndContext>}
     </section> : <section>
-      <div className="section-title recommendation-title"><div><h2>오늘의 추천</h2></div><button className="add-category" onClick={openCategoryDialog}><Plus size={16} /> 카테고리 추가</button></div>
+      <div className="section-title recommendation-title"><div className="recommendation-heading"><h2>오늘의 추천</h2><span>오전 9시 이후 갱신</span></div><button className="add-category" onClick={openCategoryDialog}><Plus size={16} /> 카테고리 추가</button></div>
       {!recommendations.length
         ? <div className="empty"><Sparkles size={34} /><b>추천 목록이 아직 준비되지 않았어요</b><span>Supabase Cron 설정 후 후보를 찾으면 자동으로 표시됩니다.</span></div>
         : categories.map((category) => {

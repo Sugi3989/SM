@@ -1,8 +1,8 @@
 -- Run after storing the URL and refresh secret in Supabase Vault.
--- 15:00 UTC is 00:00 the following day in Korea (KST, no DST).
+-- 00:01 UTC is 09:01 in Korea (KST, no DST).
 select cron.schedule(
   'refresh-recommendations-kst',
-  '0 15 * * *',
+  '1 0 * * *',
   $$
   select net.http_post(
     url := (select decrypted_secret from vault.decrypted_secrets where name = 'project_url') || '/functions/v1/refresh-recommendations',

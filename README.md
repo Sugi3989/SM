@@ -84,7 +84,7 @@ select vault.create_secret('https://YOUR_PROJECT_REF.supabase.co', 'project_url'
 select vault.create_secret('YOUR_LONG_RANDOM_SECRET', 'refresh_secret');
 ```
 
-3. SQL Editor에서 `supabase/cron.sql`을 실행합니다. 매일 15:00 UTC, 즉 KST 00:00에 실행하도록 설정되어 있습니다.
+3. SQL Editor에서 `supabase/cron.sql`을 실행합니다. 매일 00:01 UTC, 즉 KST 09:01에 실행하도록 설정되어 있습니다.
 4. Dashboard → **Integrations → Cron** 및 **Edge Functions → refresh-recommendations → Logs**에서 실행 여부를 확인합니다. 실패하면 이전 카탈로그와 추천 목록은 트랜잭션 교체 전 상태로 남고, 다음 날 다시 시도합니다.
 
 개선 여지:
