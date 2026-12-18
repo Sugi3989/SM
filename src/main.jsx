@@ -135,6 +135,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [categoryDraft, setCategoryDraft] = useState('Action');
+  const [registerTarget, setRegisterTarget] = useState(null);
+  const [ownerDraft, setOwnerDraft] = useState('');
 
   async function refresh() {
     if (!supabase) { setLoading(false); return; }
@@ -166,16 +168,24 @@ function App() {
   async function register(id) {
     if (!supabase) throw Error('Supabase 연결이 아직 설정되지 않았습니다.');
     if (games.some((game) => String(game.app_id) === String(id))) throw Error('이 게임은 이미 등록되어 있습니다.');
-    const owner = window.prompt('등록자 이름을 입력해 주세요.');
-    if (owner === null) return;
-    if (!owner.trim()) throw Error('등록자 이름을 입력해 주세요.');
+    setRegisterTarget(id);
+    setOwnerDraft('');
+  }
+
+  async function confirmRegister(event) {
+    event.preventDefault();
+    const owner = ownerDraft.trim();
+    if (!owner) { setNotice('등록자 이름을 입력해 주세요.'); return; }
     setBusy(true);
     try {
-      const { data, error } = await supabase.functions.invoke('steam-register', { body: { app_id: Number(id), owner_name: owner.trim() } });
+      const { data, error } = await supabase.functions.invoke('steam-register', { body: { app_id: Number(registerTarget), owner_name: owner } });
       if (error) throw error;
       if (!data?.ok) throw Error(data?.message || data?.error || '등록할 수 없습니다.');
       setNotice(data.analysis_available ? 'AI 게임 소개와 리뷰 분석을 포함해 등록했습니다.' : '게임을 등록했습니다. AI 분석은 현재 사용할 수 없어 Steam 정보로 표시합니다.');
+      setRegisterTarget(null);
       await refresh();
+    } catch (error) {
+      setNotice(error.message || '게임을 등록할 수 없습니다.');
     } finally { setBusy(false); }
   }
 
@@ -275,6 +285,14 @@ function App() {
         <select id="category-select" value={categoryDraft} onChange={(event) => setCategoryDraft(event.target.value)}>{categoryOptions.map((name) => <option key={name} value={name} disabled={categories.some((category) => category.name.toLowerCase() === name.toLowerCase())}>{name}</option>)}</select>
         <div className="modal-actions"><button className="cancel" onClick={() => setCategoryOpen(false)}>취소</button><button className="confirm" onClick={addCategory} disabled={categories.some((category) => category.name.toLowerCase() === categoryDraft.toLowerCase())}>추가</button></div>
       </section>
+    </div>}
+    {registerTarget !== null && <div className="modal-backdrop" role="presentation" onClick={() => !busy && setRegisterTarget(null)}>
+      <form className="category-modal" role="dialog" aria-modal="true" aria-labelledby="register-modal-title" onSubmit={confirmRegister} onClick={(event) => event.stopPropagation()}>
+        <span className="eyebrow">게임 등록</span><h2 id="register-modal-title">등록자 이름</h2><p>이 게임을 추가한 사람의 이름을 입력해 주세요.</p>
+        <label htmlFor="owner-name-input">등록자</label>
+        <input id="owner-name-input" className="owner-name-input" value={ownerDraft} onChange={(event) => setOwnerDraft(event.target.value)} maxLength={60} autoFocus />
+        <div className="modal-actions"><button type="button" className="cancel" onClick={() => setRegisterTarget(null)} disabled={busy}>취소</button><button type="submit" className="confirm" disabled={busy}>{busy ? '등록 중…' : '추가'}</button></div>
+      </form>
     </div>}
     <footer>AI 분석은 Steam 설명과 최근 리뷰 표본을 바탕으로 생성됩니다. 게임 정보와 상점 링크는 Steam에서 제공됩니다.</footer>
   </main>;
