@@ -231,7 +231,7 @@ function App() {
 
   return <main>
     <header>
-      <div className="brand"><div className="logo"><Gamepad2 /></div><div><b>게임 목록 메모장</b><small>Steam 게임 라이브러리</small></div></div>
+      <div className="brand"><div className="logo"><Gamepad2 /></div><div><b>게임 메모장</b><small>Steam 게임 라이브러리</small></div></div>
       <div className="header-note"><span className="live-dot" />공유 목록 <b>모두와 동기화</b></div>
     </header>
     <section className="hero">
