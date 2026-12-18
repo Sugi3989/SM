@@ -12,4 +12,4 @@
 .recommend-actions a{margin-left:0}
 .recommend-body .ai-details{margin-top:8px}
 .recommend-body .ai-review{max-height:5.5em;overflow:auto}
-@media(max-width:650px){.game-card{align-items:start}.game-info{padding-top:2px}.ai-details{font-size:9px}.ai-details .ai-review small{font-size:8px}.recommend-actions{gap:7px}}
+@media(max-width:650px){.game-card{align-items:start}.game-info{padding-top:2px}.ai-details{font-size:9px}.game-info .ai-details p{white-space:normal;overflow:visible;text-overflow:clip;max-height:none}.ai-details .ai-review small{font-size:8px}.recommend-actions{gap:7px}}
