@@ -15,6 +15,10 @@ export function isSteamSearchApp(item) {
 }
 
 export function classifyGameCategory(game, categories) {
+  if (game.ai_category_name) {
+    const aiCategory = categories.find((category) => category.name.toLocaleLowerCase() === String(game.ai_category_name).toLocaleLowerCase());
+    if (aiCategory) return aiCategory.id;
+  }
   const text = `${game.name} ${game.genres?.join(' ')} ${game.description || ''} ${game.steam_categories?.join(' ')}`.toLowerCase();
   const rules = [
     [/\b(rpg|role.?playing|jrpg|action rpg)\b|롤플레잉|역할.?수행/, 'RPG'],

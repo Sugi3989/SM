@@ -1,0 +1,15 @@
+.ai-details{margin:8px 0;color:#b8c8d3;font-size:10px;line-height:1.55}
+.ai-details p{margin:4px 0}
+.ai-details .ai-tags{color:#7dd0dd;font-weight:600}
+.ai-details .ai-summary{color:#d0dbe3}
+.ai-details .ai-review{color:#9eafbd}
+.ai-details .ai-review b{color:#d2e0e8}
+.ai-details .ai-review small{display:block;color:#75889a;font-size:9px}
+.ai-details.compact{margin:6px 0}
+.difficulty-badges{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+.difficulty-badges span{background:#263949;border:1px solid #354d60;color:#aedbea;border-radius:4px;padding:2px 6px;font-size:9px}
+.recommend-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px}
+.recommend-actions a{margin-left:0}
+.recommend-body .ai-details{margin-top:8px}
+.recommend-body .ai-review{max-height:5.5em;overflow:auto}
+@media(max-width:650px){.game-card{align-items:start}.game-info{padding-top:2px}.ai-details{font-size:9px}.ai-details .ai-review small{font-size:8px}.recommend-actions{gap:7px}}
