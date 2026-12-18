@@ -85,7 +85,7 @@ Deno.serve(async (request) => {
     }
 
     const { data: known, error: knownError } = await db.from('game_catalog')
-      .select('app_id,physicality_score,analysis_version,review_sample_hash,review_sampled_at,ai_category_name,ai_genre_tags,ai_summary,ai_review_summary,physical_difficulty,control_difficulty,ai_input_hash,ai_analyzed_at')
+      .select('*')
       .limit(3000);
     if (knownError) throw knownError;
     const cached = new Map((known || []).map((row: any) => [Number(row.app_id), row]));
@@ -94,12 +94,16 @@ Deno.serve(async (request) => {
     for (const id of registeredIds) ids.delete(id);
     if (ids.size === 0) throw new Error('Steam search returned no candidates.');
 
-    const candidateIds = [...ids];
+    const candidateIds = [...ids].filter((id) => !cached.has(id));
     for (let i = candidateIds.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [candidateIds[i], candidateIds[j]] = [candidateIds[j], candidateIds[i]];
     }
     candidateIds.length = Math.min(candidateIds.length, 60);
+
+    // Previously catalogued games already have the Steam eligibility fields needed
+    // for selection. Reuse the full cache instead of randomly dropping it at 60.
+    const cachedGames = (known || []).filter((row: any) => !registeredIds.has(Number(row.app_id)));
 
     const candidates = await pool(candidateIds, 4, async (id) => {
       const detailsUrl = new URL('https://store.steampowered.com/api/appdetails');
@@ -175,10 +179,11 @@ Deno.serve(async (request) => {
       };
     });
 
-    const games = candidates.filter(Boolean) as any[];
-    if (!games.length) throw new Error('No valid Steam game detail records were returned.');
+    const newGames = candidates.filter(Boolean) as any[];
+    const games = [...cachedGames, ...newGames];
+    if (!games.length) throw new Error('No cached or valid Steam game candidates were available.');
 
-    const pending = games.filter((game) => game._needs_ai);
+    const pending = newGames.filter((game) => game._needs_ai);
     const aiResult = await analyzeGames(pending, categoryNames);
     const categorySet = new Set(categoryNames.map((name: string) => name.toLocaleLowerCase()));
     const aiAnalyzedAt = new Date().toISOString();
@@ -209,7 +214,7 @@ Deno.serve(async (request) => {
     const { data: commit, error: commitError } = await db.rpc('commit_daily_recommendations', {
       p_day: day,
       p_rows: selected,
-      p_catalog: games,
+      p_catalog: newGames,
     });
     if (commitError || !commit?.ok) throw commitError || new Error(commit?.message || 'Atomic catalog and recommendation update failed');
     await db.from('refresh_runs').update({ status: 'succeeded', finished_at: new Date().toISOString(), details: {

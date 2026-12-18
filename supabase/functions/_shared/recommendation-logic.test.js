@@ -95,6 +95,18 @@ test('recommendations are globally unique, exclude registered games, and sort by
   assert.deepEqual(reviews, [...reviews].sort((a, b) => b - a));
 });
 
+test('fills ten recommendations for each category when the eligible pool contains enough unique games', () => {
+  const twoCategories = [{ id: 'rpg', name: 'RPG' }, { id: 'other', name: '기타' }];
+  const games = Array.from({ length: 24 }, (_, index) => game(index + 100, {
+    ai_category_name: index < 12 ? 'RPG' : '기타',
+    review_count: 1800 - index,
+  }));
+  const rows = selectDailyRecommendations({ games, categories: twoCategories, day: '2026-12-18', random: () => 0.5 });
+  assert.equal(rows.filter((row) => row.category_id === 'rpg').length, 10);
+  assert.equal(rows.filter((row) => row.category_id === 'other').length, 10);
+  assert.equal(new Set(rows.map((row) => row.app_id)).size, 20);
+});
+
 test('recent and repeated games receive lower weights, with recovery over time', () => {
   const candidate = game(77);
   const today = '2026-12-18';

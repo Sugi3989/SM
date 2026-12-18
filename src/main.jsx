@@ -270,13 +270,17 @@ function App() {
           </SortableContext>
         </DndContext>}
     </section> : <section>
-      <div className="section-title"><div><h2>오늘의 추천</h2><p>매일 자정 새로 선정한 멀티플레이 게임</p></div><button className="add-category" onClick={openCategoryDialog}><Plus size={16} /> 카테고리 추가</button></div>
+      <div className="section-title"><div><h2>오늘의 추천</h2><p>카테고리별 10개를 목표로 매일 자정 새로 선정합니다. 조건을 만족하는 후보가 부족하면 가능한 만큼 표시됩니다.</p></div><button className="add-category" onClick={openCategoryDialog}><Plus size={16} /> 카테고리 추가</button></div>
       {!recommendations.length
         ? <div className="empty"><Sparkles size={34} /><b>추천 목록이 아직 준비되지 않았어요</b><span>Supabase Cron 설정 후 후보를 찾으면 자동으로 표시됩니다.</span></div>
-        : categories.map((category) => <div className="recommend-group" key={category.id}>
-          <div className="category-title"><h3>{category.name}</h3><button onClick={() => removeCategory(category)} title="카테고리 삭제"><Trash2 size={16} /></button></div>
-          <div className="recommend-grid">{recommendations.filter((item) => item.category_id === category.id).map((item) => <RecommendationCard key={item.app_id} recommendation={item} onRegister={register} disabled={busy} />)}</div>
-        </div>)}
+        : categories.map((category) => {
+          const categoryRecommendations = recommendations.filter((item) => item.category_id === category.id);
+          const short = categoryRecommendations.length < 10;
+          return <div className="recommend-group" key={category.id}>
+            <div className="category-title"><h3>{category.name} <small className={short ? 'category-count short' : 'category-count'}>{categoryRecommendations.length}/10{short ? ' · 후보 부족' : ''}</small></h3><button onClick={() => removeCategory(category)} title="카테고리 삭제"><Trash2 size={16} /></button></div>
+            <div className="recommend-grid">{categoryRecommendations.map((item) => <RecommendationCard key={item.app_id} recommendation={item} onRegister={register} disabled={busy} />)}</div>
+          </div>;
+        })}
     </section>}
     {categoryOpen && <div className="modal-backdrop" role="presentation" onClick={() => setCategoryOpen(false)}>
       <section className="category-modal" role="dialog" aria-modal="true" aria-labelledby="category-modal-title" onClick={(event) => event.stopPropagation()}>
