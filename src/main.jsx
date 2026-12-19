@@ -185,7 +185,11 @@ function App() {
     setNotice('추천 목록을 갱신하고 있습니다. 완료될 때까지 잠시 기다려 주세요.');
     try {
       const { data, error } = await supabase.functions.invoke('refresh-recommendations-test', { body: {} });
-      if (error) throw error;
+      if (error) {
+        let detail = '';
+        try { detail = (await error.context?.clone?.().json())?.error || ''; } catch { /* Keep the client error. */ }
+        throw Error(detail || error.message);
+      }
       if (!data?.ok) throw Error(data?.error || '추천 목록을 갱신하지 못했습니다.');
       setNotice('추천 목록을 갱신했습니다.');
       await refresh();

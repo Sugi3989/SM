@@ -11,7 +11,19 @@ async function getJson(url: string, attempts = 3): Promise<any> {
   for (let i = 0; i < attempts; i++) {
     try {
       const response = await fetch(url, { headers: { 'User-Agent': 'PlayLater/0.2', 'Accept': 'application/json' } });
-      if (!response.ok) { const error: any = new Error(`HTTP ${response.status} ${safeUrl}`); error.status = response.status; throw error; }
+      if (!response.ok) {
+        let detail = await response.text();
+        try {
+          const parsed = JSON.parse(detail);
+          detail = String(parsed?.error || parsed?.message || parsed?.response?.message || detail);
+        } catch { /* Keep the plain-text upstream error. */ }
+        const apiKey = new URL(url).searchParams.get('key');
+        if (apiKey) detail = detail.split(apiKey).join('[redacted]');
+        detail = detail.replace(/\s+/g, ' ').slice(0, 240);
+        const error: any = new Error(`HTTP ${response.status} ${detail || safeUrl}`);
+        error.status = response.status;
+        throw error;
+      }
       return await response.json();
     } catch (error) { last = error; if (i < attempts - 1) await sleep(((error as any)?.status === 429 ? 2000 : 500) * 2 ** i); }
   }
@@ -41,7 +53,7 @@ async function sampleRandomSteamGameIds(historyIds: Set<number>, registeredIds: 
   let registeredExcluded = 0;
 
   while (pages < pageLimit) {
-    const url = new URL('https://partner.steam-api.com/IStoreService/GetAppList/v1/');
+    const url = new URL('https://api.steampowered.com/IStoreService/GetAppList/v1/');
     url.searchParams.set('key', apiKey);
     url.searchParams.set('input_json', JSON.stringify({
       include_games: true, include_dlc: false, include_software: false,

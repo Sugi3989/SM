@@ -21,6 +21,8 @@ test('discovery samples the full paginated Steam game catalog before detail and 
   const source = await readFile(refreshUrl, 'utf8');
   const logic = await readFile(logicUrl, 'utf8');
   assert.match(source, /IStoreService\/GetAppList\/v1/);
+  assert.match(source, /https:\/\/api\.steampowered\.com\/IStoreService/);
+  assert.doesNotMatch(source, /partner\.steam-api\.com\/IStoreService/);
   assert.match(source, /STEAM_WEB_API_KEY/);
   assert.match(source, /max_results:\s*pageSize/);
   assert.match(source, /last_appid:\s*lastAppId/);
@@ -30,6 +32,12 @@ test('discovery samples the full paginated Steam game catalog before detail and 
   assert.match(source, /reservoir\.add\(id\)/);
   assert.match(logic, /export function createAppIdReservoir/);
   assert.doesNotMatch(source, /storesearch|\.limit\(3000\)/);
+});
+
+test('Steam error details are captured without logging the API key', async () => {
+  const source = await readFile(refreshUrl, 'utf8');
+  assert.match(source, /await response\.text\(\)/);
+  assert.match(source, /detail\.split\(apiKey\)\.join\('\[redacted\]'\)/);
 });
 
 test('AI quota stops additional analysis but selection remains on fixed reviewed candidates', async () => {
