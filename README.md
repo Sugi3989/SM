@@ -9,7 +9,7 @@ Steam 게임 URL/검색으로 등록하고, 모든 방문자에게 공유되는 
 - 목록/카테고리/추천 테이블 및 공개 접근 정책, Supabase 실시간 변경 구독
 - GitHub Pages 배포 workflow
 - 등록 시 추천 목록에서 App ID 제거, 기본 카테고리 삭제 방지
-- Steam 검색 결과와 저장된 카탈로그에서 매일 최대 200개 후보 검사, 리뷰 집계와 최근 리뷰 최대 20개 표본 수집
+- 매일 Steam 전체 공개 게임 목록을 페이지로 훑고, 추천 이력·등록 게임을 먼저 제외한 뒤 최대 200개 App ID를 균등 무작위 표본으로 검사
 - multiplayer·리뷰 수·긍정률·한국어 지원의 고정 기준을 충족하는 후보만 추천하며 부족한 카테고리는 비워 둠
 - 추천 이력이 있는 App ID는 모든 카테고리에서 영구 제외하고 DB 반영 RPC에서도 재검사
 - Steam 장르와 카테고리의 명시적 규칙으로 여러 카테고리를 찾고 가장 적게 채워진 카테고리에 배정
@@ -20,13 +20,13 @@ Steam 게임 URL/검색으로 등록하고, 모든 방문자에게 공유되는 
 - 입력 해시가 바뀔 때만 AI 재분석하고, API 실패·무료 호출 한도에서는 규칙 기반 결과로 추천 갱신을 계속 진행
 - 등록 게임과 추천 카드에 AI 장르, 소개, 최근 리뷰 요약, 두 난이도 평가 표시
 
-추천 후보는 Storefront 검색어 8개와 기존 카탈로그에서 매일 최대 200개를 뽑는 제한된 표본입니다. 이력 또는 등록 게임은 Steam 상세정보 요청 전에 제외하며, 200개를 넘겨 추가 수집하지 않습니다. 고정 조건을 만족하는 게임이 부족한 카테고리는 비워 둘 수 있습니다. `refresh_runs.details`에는 후보 수와 카테고리별 후보·추천 수, 빈 카테고리 사유, AI 요청 한도 상태를 기록합니다. AI 평가는 Steam 소개와 최근 리뷰 최대 20개의 표본을 요약하므로 사실 오류나 표본 편향이 있을 수 있습니다.
+추천 후보는 Steam 전체 공개 게임 목록을 매번 순차 페이지 조회해 reservoir sampling으로 균등 무작위 선정합니다. 추천 이력 또는 등록 게임은 표본에 넣기 전에 제외합니다. Steam 상세정보와 리뷰를 조회하는 게임은 최대 200개이며, 추가 수집은 하지 않습니다. Steam 전체 목록 조회에는 서버 전용 `STEAM_WEB_API_KEY`가 필요합니다. 고정 조건을 만족하는 게임이 부족한 카테고리는 비워 둘 수 있습니다. `refresh_runs.details`에는 검색 페이지 수, 스캔·제외·표본 수, 카테고리별 후보·추천 수, 빈 카테고리 사유와 AI 요청 한도 상태를 기록합니다. 전체 표본이 무작위이므로 해당 실행에서 적격 게임이 충분하지 않으면 추천이 적거나 없을 수 있습니다.
 
 ## 데이터 흐름
 
 ```text
 브라우저 (GitHub Pages)
-  ├─ Steam 검색 → Supabase Edge Function → Steam Storefront 검색
+  ├─ 추천 후보 → Supabase Edge Function → Steam 전체 게임 목록 무작위 표본
   ├─ 게임 등록 → Supabase Edge Function → Steam appdetails (KR/Korean)
   │              └→ Steam 최근 리뷰 → OpenRouter AI → service-role DB RPC → catalog + registered_games
   └─ 목록/공개 이름·순서·카테고리 → Supabase (anon/publishable key + RLS)
@@ -43,7 +43,7 @@ Supabase `service_role`과 OpenRouter API 키는 Edge Function 서버 비밀값�
 2. `npm install`
 3. PowerShell에서 `Copy-Item .env.example .env`로 설정 파일을 복사하고 `.env`에 Supabase URL과 publishable key 입력
 4. Supabase CLI에 로그인하고 프로젝트에 연결한 뒤 `npx supabase db push --remote=YOUR_PROJECT_REF`를 실행해 모든 마이그레이션을 순서대로 적용합니다.
-5. `.env.server`라는 무시된 로컬 파일에 긴 임의 `REFRESH_SECRET`과 OpenRouter API 키를 적습니다. 이 파일은 저장소에 올리지 않습니다.
+5. `.env.server`라는 무시된 로컬 파일에 긴 임의 `REFRESH_SECRET`, OpenRouter API 키, 서버 전용 Steam Web API 키를 적습니다. 이 파일은 저장소에 올리지 않습니다.
 6. Edge Functions 배포:
 
 ```sh
@@ -57,7 +57,7 @@ npx supabase functions deploy refresh-recommendations
 npm run dev
 ```
 
-`.env.server`에는 `REFRESH_SECRET=...`과 `OPENROUTER_API_KEY=...`를 한 줄씩 넣습니다. `REFRESH_SECRET`은 Cron Vault에 저장하는 값과 같아야 합니다. Supabase Edge Function 환경의 `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`는 플랫폼 기본 서버 환경변수로 제공됩니다. 서비스 키와 OpenRouter 키는 GitHub Actions나 클라이언트 `.env`에 넣지 않습니다. 클라이언트 `VITE_` 변수는 빌드 결과에 공개됩니다.
+`.env.server`에는 `REFRESH_SECRET=...`, `OPENROUTER_API_KEY=...`, `STEAM_WEB_API_KEY=...`를 한 줄씩 넣습니다. `REFRESH_SECRET`은 Cron Vault에 저장하는 값과 같아야 합니다. Steam API 키는 Supabase Edge Function 서버 Secret으로만 저장합니다. Supabase Edge Function 환경의 `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`는 플랫폼 기본 서버 환경변수로 제공됩니다. 서비스 키, Steam API 키와 OpenRouter 키는 GitHub Actions나 클라이언트 `.env`에 넣지 않습니다. 클라이언트 `VITE_` 변수는 빌드 결과에 공개됩니다.
 
 로컬 단위 테스트는 `npm test`, 정적 사이트 빌드는 `npm run build`로 확인합니다.
 
@@ -73,7 +73,7 @@ npm run dev
 
 - GitHub Pages/Actions: 정적 사이트 배포와 빌드. 공개 저장소의 일반 사용량은 무료 범위에 속하지만 사용량/정책은 계정과 시점에 따라 확인해야 합니다.
 - Supabase: Postgres, Realtime, Edge Functions 및 추후 Cron. 무료 플랜 제한을 초과하거나 장기 미사용 프로젝트를 운영할 때 유료 플랜이 필요할 수 있습니다.
-- Steam: 상품 상세/검색은 Storefront 요청을 사용하고, 리뷰 집계와 최대 20개 표본은 공식 `IUserReviewsService/GetAppReviews`를 사용합니다. 리뷰 호출은 키 없이도 가능하지만 Steam이 더 낮은 공유 호출 한도와 HTTP 429 제한을 명시하므로 호출량을 제한하고 재시도합니다. Storefront 검색에는 완전한 카탈로그나 고정 호출량 보장이 없습니다.
+- Steam: 전체 공개 게임 목록은 페이지 조회가 가능한 공식 `IStoreService/GetAppList`를 사용하고, 리뷰는 공식 `IUserReviewsService/GetAppReviews`를 사용합니다. App List에는 서버 Secret의 Web API 키가 필요합니다. 게임 상세정보와 리뷰 요청은 무작위 표본 중 최대 200개로 제한합니다.
 - OpenRouter: 앱은 등록 요청과 추천 분석 요청을 KST 날짜별로 합산해 하루 15회까지만 예약합니다. 갱신은 후보를 최대 200개까지 검사하고 추가 수집하지 않습니다. 한도에 도달하면 분석 요청을 중단하지만 Steam 리뷰 검사는 계속하며, 고정 기준을 충족한 후보만 반영합니다. 부족한 자리는 비워 둡니다. AI 분석에 실패해도 추천 자격은 바뀌지 않으며 저장된 규칙 기반 정보만 사용할 수 있습니다.
 
 ### 매일 추천 갱신 설정

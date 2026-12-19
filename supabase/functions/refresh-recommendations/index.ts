@@ -1,15 +1,17 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { cors } from '../_shared/cors.ts';
 import { analyzeGames, hashAnalysisInput, hashReviewSample, OPENROUTER_MODEL } from '../_shared/game-analysis.ts';
-import { assessPhysicality, categoriesForGenres, isNewRelease, isSteamSearchApp, limitRecommendationCandidates, meetsFixedRecommendationCriteria, MAX_RECOMMENDATION_CANDIDATES, selectDailyRecommendations } from '../_shared/recommendation-logic.js';
+import { assessPhysicality, categoriesForGenres, createAppIdReservoir, isNewRelease, meetsFixedRecommendationCriteria, MAX_RECOMMENDATION_CANDIDATES, selectDailyRecommendations } from '../_shared/recommendation-logic.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function getJson(url: string, attempts = 3): Promise<any> {
   let last: any;
+  const safeUrl = new URL(url);
+  if (safeUrl.searchParams.has('key')) safeUrl.searchParams.set('key', '[redacted]');
   for (let i = 0; i < attempts; i++) {
     try {
       const response = await fetch(url, { headers: { 'User-Agent': 'PlayLater/0.2', 'Accept': 'application/json' } });
-      if (!response.ok) { const error: any = new Error(`HTTP ${response.status} ${url}`); error.status = response.status; throw error; }
+      if (!response.ok) { const error: any = new Error(`HTTP ${response.status} ${safeUrl}`); error.status = response.status; throw error; }
       return await response.json();
     } catch (error) { last = error; if (i < attempts - 1) await sleep(((error as any)?.status === 429 ? 2000 : 500) * 2 ** i); }
   }
@@ -22,9 +24,53 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
   }));
   return output;
 }
-function appId(value: unknown): number | null { const match = String(value || '').match(/(?:store\.steampowered\.com\/app\/)?(\d{2,})/); return match ? Number(match[1]) : null; }
 function todayKst(): string { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
 const multiplayerPattern = /multi[- ]player|co-op|shared\/split screen|cross-platform multiplayer|remote play together|멀티\s*플레이어|협동|PvP|공유\s*\/\s*분할 화면|원격 플레이/i;
+
+async function sampleRandomSteamGameIds(historyIds: Set<number>, registeredIds: Set<number>, limit: number) {
+  const apiKey = Deno.env.get('STEAM_WEB_API_KEY');
+  if (!apiKey) throw new Error('STEAM_WEB_API_KEY is not configured');
+
+  const pageSize = 50000;
+  const pageLimit = 100;
+  const reservoir = createAppIdReservoir(limit);
+  let lastAppId = 0;
+  let pages = 0;
+  let scanned = 0;
+  let historicallyExcluded = 0;
+  let registeredExcluded = 0;
+
+  while (pages < pageLimit) {
+    const url = new URL('https://partner.steam-api.com/IStoreService/GetAppList/v1/');
+    url.searchParams.set('key', apiKey);
+    url.searchParams.set('input_json', JSON.stringify({
+      include_games: true, include_dlc: false, include_software: false,
+      include_videos: false, include_hardware: false, max_results: pageSize, last_appid: lastAppId,
+    }));
+    const body = await getJson(url.toString());
+    const response = body.response || {};
+    const apps = response.apps;
+    if (!Array.isArray(apps)) throw new Error('Steam app list response was invalid');
+    pages++;
+    scanned += apps.length;
+
+    for (const app of apps) {
+      const id = Number(app.app_id ?? app.appid);
+      if (!Number.isSafeInteger(id) || id <= 0) continue;
+      if (historyIds.has(id)) { historicallyExcluded++; continue; }
+      if (registeredIds.has(id)) { registeredExcluded++; continue; }
+      reservoir.add(id);
+    }
+
+    const finalApp = apps.at(-1);
+    const nextAppId = Number(response.last_appid ?? response.last_app_id ?? finalApp?.app_id ?? finalApp?.appid);
+    if (apps.length < pageSize || !Number.isSafeInteger(nextAppId) || nextAppId <= lastAppId) break;
+    lastAppId = nextAppId;
+  }
+
+  if (pages >= pageLimit) throw new Error('Steam app list exceeded the scan safety limit');
+  return { ids: reservoir.ids, available: reservoir.available, pages, scanned, historicallyExcluded, registeredExcluded };
+}
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -49,25 +95,15 @@ Deno.serve(async (request) => {
     const history = historyResult.data || [];
     const historyIds = new Set(history.map((row: any) => Number(row.app_id)));
 
-    // Candidate App IDs are excluded by history before any Steam details or reviews are requested.
-    const searchTerms = ['multiplayer', 'online co-op', 'local co-op', 'survival co-op', 'RPG multiplayer', 'strategy multiplayer', '협동', '멀티플레이'];
-    const searchResults = await pool(searchTerms, 2, async (term) => {
-      const url = new URL('https://store.steampowered.com/api/storesearch/');
-      url.search = new URLSearchParams({ term, l: 'koreana', cc: 'kr' }).toString();
-      return await getJson(url.toString());
-    });
-    const ids = new Set<number>();
-    for (const result of searchResults) for (const item of result.items || []) { const id = appId(item.id); if (id && isSteamSearchApp(item)) ids.add(id); }
-    const { data: known, error: knownError } = await db.from('game_catalog').select('app_id,genres,ai_input_hash,ai_category_name,ai_genre_tags,ai_summary,ai_review_summary,physical_difficulty,control_difficulty,physicality_score,analysis_version,ai_analyzed_at').limit(3000);
+    // Uniformly sample from the entire Steam public game list after excluding history and registered App IDs.
+    const registeredIds = new Set((registeredResult.data || []).map((row: any) => Number(row.app_id)));
+    const candidatePool = await sampleRandomSteamGameIds(historyIds, registeredIds, MAX_RECOMMENDATION_CANDIDATES);
+    const candidateIds = candidatePool.ids;
+    const { data: known, error: knownError } = candidateIds.length
+      ? await db.from('game_catalog').select('app_id,genres,ai_input_hash,ai_category_name,ai_genre_tags,ai_summary,ai_review_summary,physical_difficulty,control_difficulty,physicality_score,analysis_version,ai_analyzed_at').in('app_id', candidateIds)
+      : { data: [], error: null };
     if (knownError) throw knownError;
     const knownById = new Map((known || []).map((row: any) => [Number(row.app_id), row]));
-    for (const row of known || []) ids.add(Number(row.app_id));
-    const registeredIds = new Set((registeredResult.data || []).map((row: any) => Number(row.app_id)));
-    const discoveredIds = [...ids];
-    const availableIds = discoveredIds.filter((id) => !registeredIds.has(id) && !historyIds.has(id));
-    for (let i = availableIds.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [availableIds[i], availableIds[j]] = [availableIds[j], availableIds[i]]; }
-    const candidatePool = limitRecommendationCandidates(availableIds, [], MAX_RECOMMENDATION_CANDIDATES);
-    const candidateIds = candidatePool.ids;
 
     const candidates: any[] = [];
     async function collect() {
@@ -204,18 +240,18 @@ Deno.serve(async (request) => {
       category_id: category.id, category_name: category.name, candidate_count: categoryCandidateCounts.get(category.id) || 0,
       qualified_count: qualifiedCategoryCounts.get(category.id) || 0, recommendation_count: selected.filter((row) => row.category_id === category.id).length,
     }));
-    const historicallyExcludedCount = discoveredIds.filter((id) => historyIds.has(id)).length;
-    const registeredExcludedCount = discoveredIds.filter((id) => registeredIds.has(id)).length;
     const emptyCategoryReasons = Object.fromEntries(categoryResults.filter((row: any) => row.recommendation_count === 0).map((row: any) => [row.category_name,
       row.candidate_count === 0 ? (candidates.length > 0 ? 'no_safely_categorized_candidates'
-        : discoveredIds.length === 0 ? 'no_candidates_discovered'
-          : candidateIds.length === 0 && historicallyExcludedCount === discoveredIds.length ? 'all_candidates_previously_recommended'
-            : candidateIds.length === 0 && availableIds.length === 0 ? 'all_candidates_registered_or_historically_excluded'
+        : candidatePool.scanned === 0 ? 'no_candidates_discovered'
+          : candidateIds.length === 0 && candidatePool.historicallyExcluded === candidatePool.scanned ? 'all_candidates_previously_recommended'
+            : candidateIds.length === 0 && candidatePool.available === 0 ? 'all_candidates_registered_or_historically_excluded'
               : 'no_safely_categorized_candidates')
         : row.qualified_count === 0 ? 'no_candidates_met_fixed_recommendation_criteria' : 'qualified_candidates_allocated_to_full_or_better_filled_categories']));
     runDetails = {
-      day, discovered_app_ids: discoveredIds.length, historically_excluded: historicallyExcludedCount,
-      registered_excluded: registeredExcludedCount, candidate_ids_available: candidatePool.available,
+      day, discovery_source: 'steam_store_game_catalog_uniform_reservoir_sample',
+      discovery_pages: candidatePool.pages, discovered_app_ids_scanned: candidatePool.scanned,
+      historically_excluded: candidatePool.historicallyExcluded,
+      registered_excluded: candidatePool.registeredExcluded, candidate_ids_available: candidatePool.available,
       candidate_ids_considered: candidateIds.length, candidate_limit: MAX_RECOMMENDATION_CANDIDATES,
       candidate_limit_reached: candidatePool.available > MAX_RECOMMENDATION_CANDIDATES, candidates: candidates.length,
       candidate_source_exhausted: candidatePool.available <= MAX_RECOMMENDATION_CANDIDATES,

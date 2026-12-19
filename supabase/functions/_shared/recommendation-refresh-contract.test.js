@@ -17,6 +17,21 @@ test('refresh caps Steam detail/review candidates at 200 and does not collect ex
   assert.doesNotMatch(source, /collect\(50\)|collect\(300\)/);
 });
 
+test('discovery samples the full paginated Steam game catalog before detail and review checks', async () => {
+  const source = await readFile(refreshUrl, 'utf8');
+  const logic = await readFile(logicUrl, 'utf8');
+  assert.match(source, /IStoreService\/GetAppList\/v1/);
+  assert.match(source, /STEAM_WEB_API_KEY/);
+  assert.match(source, /max_results:\s*pageSize/);
+  assert.match(source, /last_appid:\s*lastAppId/);
+  assert.match(source, /include_games:\s*true/);
+  assert.match(source, /historyIds\.has\(id\)/);
+  assert.match(source, /registeredIds\.has\(id\)/);
+  assert.match(source, /reservoir\.add\(id\)/);
+  assert.match(logic, /export function createAppIdReservoir/);
+  assert.doesNotMatch(source, /storesearch|\.limit\(3000\)/);
+});
+
 test('AI quota stops additional analysis but selection remains on fixed reviewed candidates', async () => {
   const source = await readFile(refreshUrl, 'utf8');
   assert.match(source, /if \(!cached && !requestLimitReached && dailyAiRequests < 15\)/);
@@ -30,7 +45,7 @@ test('refresh consumes aggregated recommendation history before selecting candid
   const source = await readFile(refreshUrl, 'utf8');
   assert.match(source, /db\.rpc\('get_recommendation_stats'\)/);
   assert.match(source, /const historyIds = new Set\(history\.map/);
-  assert.match(source, /!historyIds\.has\(id\)/);
+  assert.match(source, /sampleRandomSteamGameIds\(historyIds,\s*registeredIds/);
   assert.match(source, /history,\s*day,\s*categoryIdsByAppId/);
 });
 

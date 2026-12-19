@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyGameCategory, categoriesForGenres, chooseLeastFilledCategory, isNewRelease, isSteamSearchApp, limitRecommendationCandidates, meetsFixedRecommendationCriteria, recommendationWeight, releaseDay, selectDailyRecommendations, MAX_RECOMMENDATION_CANDIDATES } from './recommendation-logic.js';
+import { classifyGameCategory, categoriesForGenres, chooseLeastFilledCategory, createAppIdReservoir, isNewRelease, isSteamSearchApp, limitRecommendationCandidates, meetsFixedRecommendationCriteria, recommendationWeight, releaseDay, selectDailyRecommendations, MAX_RECOMMENDATION_CANDIDATES } from './recommendation-logic.js';
 
 const categories = [{ id: 'rpg', name: 'RPG' }, { id: 'other', name: '기타' }];
 const game = (app_id, options = {}) => ({
@@ -140,6 +140,28 @@ test('historical and registered IDs are removed before the candidate limit is ap
   assert.equal(pool.ids.length, 200);
   assert.ok(pool.ids.every((id) => !excluded.includes(id)));
   assert.equal(pool.ids.at(-1), 230);
+});
+
+test('reservoir sampling keeps a random sample of at most 200 IDs while scanning a larger source', () => {
+  const reservoir = createAppIdReservoir(200, () => 0);
+  for (let id = 1; id <= 50000; id++) reservoir.add(id);
+  assert.equal(reservoir.available, 50000);
+  assert.equal(reservoir.ids.length, 200);
+  assert.equal(reservoir.ids[0], 50000);
+});
+
+test('random samples change with the random stream and omit IDs excluded before sampling', () => {
+  const history = new Set([1, 2, 3]);
+  const registered = new Set([4, 5]);
+  const forward = createAppIdReservoir(20, () => 0);
+  const still = createAppIdReservoir(20, () => 0.999999);
+  for (let id = 1; id <= 100; id++) {
+    if (!history.has(id) && !registered.has(id)) { forward.add(id); still.add(id); }
+  }
+  assert.equal(forward.available, 95);
+  assert.ok(forward.ids.every((id) => !history.has(id) && !registered.has(id)));
+  assert.ok(still.ids.every((id) => !history.has(id) && !registered.has(id)));
+  assert.notDeepEqual(forward.ids, still.ids);
 });
 
 test('matching Steam genres include every safe built-in and user category, not an AI-only category', () => {

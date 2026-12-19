@@ -58,6 +58,25 @@ export function limitRecommendationCandidates(ids, excludedIds = [], limit = MAX
   return { ids: unique.slice(0, limit), available: unique.length, excluded: ids.length - unique.length };
 }
 
+export function createAppIdReservoir(limit = MAX_RECOMMENDATION_CANDIDATES, random = Math.random) {
+  const ids = [];
+  let available = 0;
+  return {
+    add(value) {
+      const id = Number(value);
+      if (!Number.isSafeInteger(id) || id <= 0) return;
+      available++;
+      if (ids.length < limit) ids.push(id);
+      else {
+        const replacement = Math.floor(random() * available);
+        if (replacement < limit) ids[replacement] = id;
+      }
+    },
+    get ids() { return ids.slice(); },
+    get available() { return available; },
+  };
+}
+
 export function chooseLeastFilledCategory(categoryIds, counts, categoryOrder = []) {
   const order = new Map(categoryOrder.map((id, index) => [id, index]));
   return [...categoryIds].sort((a, b) => (counts.get(a) || 0) - (counts.get(b) || 0)
