@@ -1,7 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { cors } from '../_shared/cors.ts';
 import { analyzeGames, hashAnalysisInput, hashReviewSample, OPENROUTER_MODEL } from '../_shared/game-analysis.ts';
-import { assessPhysicality, isSteamSearchApp, releaseDay } from '../_shared/recommendation-logic.js';
+import { assessPhysicality, categoriesForGenres, isNewRelease, isSteamSearchApp, limitRecommendationCandidates, meetsFixedRecommendationCriteria, MAX_RECOMMENDATION_CANDIDATES, selectDailyRecommendations } from '../_shared/recommendation-logic.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function getJson(url: string, attempts = 3): Promise<any> {
@@ -26,28 +26,6 @@ function appId(value: unknown): number | null { const match = String(value || ''
 function todayKst(): string { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
 const multiplayerPattern = /multi[- ]player|co-op|shared\/split screen|cross-platform multiplayer|remote play together|멀티\s*플레이어|협동|PvP|공유\s*\/\s*분할 화면|원격 플레이/i;
 
-function categoriesForGenres(genres: string[], categories: any[]): string[] {
-  const text = genres.join(' ').toLocaleLowerCase();
-  const found = categories.filter((category) => {
-    const name = String(category.name).toLocaleLowerCase();
-    if (name === 'rpg') return /role.?playing|jrpg|action rpg|롤플레잉|역할.?수행/i.test(text);
-    if (name === '생존') return /survival|생존/i.test(text);
-    if (name === '어드벤처') return /adventure|어드벤처/i.test(text);
-    if (name === '전략') return /strategy|tactical|turn.?based|grand strategy|전략|전술/i.test(text);
-    if (name === '기타') return !categories.some((c) => String(c.name).toLowerCase() !== '기타' && categoriesForGenres(genres, [c]).length > 0);
-    return genres.some((genre) => genre.toLocaleLowerCase() === name || genre.toLocaleLowerCase().includes(name));
-  }).map((category) => category.id);
-  return found;
-}
-function meetsLevel(game: any, level: number): boolean {
-  if (game.multiplayer !== true) return false;
-  if (level === 0) return game.review_count >= 1000 && game.positive_percent !== null && game.positive_percent >= 50 && game.korean_supported === true;
-  if (level === 1) return game.review_count >= 500 && game.positive_percent !== null && game.positive_percent >= 50 && game.korean_supported === true;
-  if (level === 2) return game.review_count >= 100 && game.positive_percent !== null && game.positive_percent >= 40 && game.korean_supported === true;
-  if (level === 3) return game.review_count >= 100 && game.positive_percent !== null && game.positive_percent >= 40;
-  return game.review_count > 0 && game.positive_percent !== null && game.positive_percent > 0;
-}
-
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: cors });
   const expected = Deno.env.get('REFRESH_SECRET');
@@ -55,6 +33,7 @@ Deno.serve(async (request) => {
   if (request.headers.get('x-refresh-secret') !== expected) return Response.json({ error: 'Unauthorized' }, { status: 401, headers: cors });
   const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const { data: run } = await db.from('refresh_runs').insert({ status: 'running' }).select('id').single();
+  let runDetails: Record<string, unknown> = {};
   try {
     const [categoryResult, registeredResult, historyResult] = await Promise.all([
       db.from('recommendation_categories').select('*').order('position'), db.from('registered_games').select('app_id'), db.rpc('get_recommendation_stats'),
@@ -67,7 +46,10 @@ Deno.serve(async (request) => {
     const { data: usage } = await db.from('openrouter_daily_usage').select('request_count').eq('usage_day', day).maybeSingle();
     let dailyAiRequests = Number(usage?.request_count || 0);
 
-    // Build a large, genre-only candidate pool. Reviews and eligibility are checked later, one game at a time.
+    const history = historyResult.data || [];
+    const historyIds = new Set(history.map((row: any) => Number(row.app_id)));
+
+    // Candidate App IDs are excluded by history before any Steam details or reviews are requested.
     const searchTerms = ['multiplayer', 'online co-op', 'local co-op', 'survival co-op', 'RPG multiplayer', 'strategy multiplayer', '협동', '멀티플레이'];
     const searchResults = await pool(searchTerms, 2, async (term) => {
       const url = new URL('https://store.steampowered.com/api/storesearch/');
@@ -81,13 +63,15 @@ Deno.serve(async (request) => {
     const knownById = new Map((known || []).map((row: any) => [Number(row.app_id), row]));
     for (const row of known || []) ids.add(Number(row.app_id));
     const registeredIds = new Set((registeredResult.data || []).map((row: any) => Number(row.app_id)));
-    const shuffledIds = [...ids].filter((id) => !registeredIds.has(id));
-    for (let i = shuffledIds.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [shuffledIds[i], shuffledIds[j]] = [shuffledIds[j], shuffledIds[i]]; }
+    const discoveredIds = [...ids];
+    const availableIds = discoveredIds.filter((id) => !registeredIds.has(id) && !historyIds.has(id));
+    for (let i = availableIds.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [availableIds[i], availableIds[j]] = [availableIds[j], availableIds[i]]; }
+    const candidatePool = limitRecommendationCandidates(availableIds, [], MAX_RECOMMENDATION_CANDIDATES);
+    const candidateIds = candidatePool.ids;
 
     const candidates: any[] = [];
-    let cursor = 0;
-    async function collect(count: number) {
-      const idsToFetch = shuffledIds.slice(cursor, cursor + count); cursor += idsToFetch.length;
+    async function collect() {
+      const idsToFetch = candidateIds;
       const fetched = await pool(idsToFetch, 4, async (id) => {
         try {
           const url = new URL('https://store.steampowered.com/api/appdetails');
@@ -102,21 +86,23 @@ Deno.serve(async (request) => {
             price_overview: source.price_overview || null, is_free: !!source.is_free, is_early_access: !!source.is_early_access,
             supported_languages: String(source.supported_languages || ''),
           };
-          return { app_id: id, name: detail.name, detail, genres, old: knownById.get(id) || null, categoryIds: categoriesForGenres(genres, categories) };
+          const steamCategories = (detail.categories || []).map((item: any) => item.description);
+          return { app_id: id, name: detail.name, detail, genres, old: knownById.get(id) || null, categoryIds: categoriesForGenres(genres, steamCategories, categories) };
         } catch (error) { console.warn(`Steam candidate detail failed for ${id}: ${error instanceof Error ? error.message : 'unknown error'}`); return null; }
       });
       candidates.push(...fetched.filter(Boolean));
     }
-    await collect(300);
+    await collect();
     for (let i = candidates.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [candidates[i], candidates[j]] = [candidates[j], candidates[i]]; }
 
     const selected: any[] = [];
     const selectedIds = new Set<number>();
     const savedGames = new Map<number, any>();
     const inspected: any[] = [];
+    const reviewedGames = new Map<number, any>();
+    const qualifiedCategoryCounts = new Map<string, number>();
+    const categoryCandidateCounts = new Map(categories.map((category: any) => [category.id, candidates.filter((candidate) => candidate.categoryIds.includes(category.id)).length]));
     let aiFailedBatches = 0;
-    const counts = () => new Map(categories.map((category: any) => [category.id, selected.filter((row) => row.category_id === category.id).length]));
-    const isComplete = () => categories.every((category: any) => (counts().get(category.id) || 0) >= 10);
     let requestLimitReached = dailyAiRequests >= 15;
     async function reserveRequest(): Promise<boolean> {
       const { data, error } = await db.rpc('reserve_openrouter_request');
@@ -165,7 +151,7 @@ Deno.serve(async (request) => {
         review_summary: old.ai_review_summary, physical_difficulty: old.physical_difficulty,
         control_difficulty: old.control_difficulty, confidence: String(old.analysis_version || '').split(':').at(-1) || 'low',
       } : null;
-      if (!cached) {
+      if (!cached && !requestLimitReached && dailyAiRequests < 15) {
         const aiResult = await analyzeGames([game], categoryNames, reserveRequest);
         aiFailedBatches += aiResult.failedBatches;
         if (aiResult.requestLimitReached) requestLimitReached = true;
@@ -178,92 +164,75 @@ Deno.serve(async (request) => {
         if (analysis.physical_difficulty != null) game.physicality_score = (analysis.physical_difficulty - 1) / 4;
         game.analysis_version = `openrouter:${OPENROUTER_MODEL}:${analysis.confidence}`; game.ai_input_hash = inputHash; game.ai_analyzed_at = new Date().toISOString();
       }
-      selected.push({ app_id: game.app_id, category_id: categoryId, is_new_release: fallbackLevel === 0 && releaseDay(game.release_date) === day && !game.release_coming_soon, fallback_level: fallbackLevel });
+      selected.push({ app_id: game.app_id, category_id: categoryId, is_new_release: isNewRelease(game, day), fallback_level: 0 });
       selectedIds.add(game.app_id);
       const { reviews, ...catalogRow } = game;
       savedGames.set(game.app_id, catalogRow);
     }
     async function scanCandidates(batch: any[]) {
       for (const candidate of batch) {
-        if (isComplete() || requestLimitReached) break;
-        const openCategories = candidate.categoryIds.filter((id: string) => (counts().get(id) || 0) < 10);
-        if (!openCategories.length) continue;
+        if (!candidate.categoryIds.length) continue;
         let game: any;
         try { game = await hydrate(candidate); } catch (error) {
           console.warn(`Steam review check failed for ${candidate.app_id}: ${error instanceof Error ? error.message : 'unknown error'}`);
           continue;
         }
-        inspected.push({ candidate, metrics: {
-          multiplayer: game.multiplayer, review_count: game.review_count, positive_percent: game.positive_percent, korean_supported: game.korean_supported,
-        } });
-        if (meetsLevel(game, 0)) await addRecommendation(game, candidate, openCategories[0], 0);
+        reviewedGames.set(game.app_id, game);
+        inspected.push({ candidate, metrics: game });
+        if (meetsFixedRecommendationCriteria(game)) {
+          for (const id of candidate.categoryIds) qualifiedCategoryCounts.set(id, (qualifiedCategoryCounts.get(id) || 0) + 1);
+        }
       }
     }
     await scanCandidates(candidates);
-    while (!isComplete() && !requestLimitReached && cursor < shuffledIds.length) {
-      const before = candidates.length; await collect(50);
-      const newCandidates = candidates.slice(before);
-      for (let i = newCandidates.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [newCandidates[i], newCandidates[j]] = [newCandidates[j], newCandidates[i]]; }
-      await scanCandidates(newCandidates);
+    const candidateById = new Map(candidates.map((candidate) => [candidate.app_id, candidate]));
+    const selectedRows = selectDailyRecommendations({
+      games: inspected.map(({ metrics }) => metrics), categories,
+      registeredIds: [...registeredIds, ...historyIds], history,
+      day, categoryIdsByAppId: new Map(candidates.map((candidate) => [candidate.app_id, candidate.categoryIds])),
+    });
+    for (const row of selectedRows) {
+      const candidate = candidateById.get(Number(row.app_id));
+      const game = reviewedGames.get(Number(row.app_id));
+      if (candidate && game) await addRecommendation(game, candidate, row.category_id, row.fallback_level);
     }
-
-    // Preserve the existing progressively relaxed eligibility rules when the pool is exhausted.
-    if (!requestLimitReached && !isComplete()) {
-      for (let level = 1; level <= 4 && !isComplete() && !requestLimitReached; level++) {
-        for (const { candidate, metrics } of inspected) {
-          if (isComplete() || requestLimitReached || selectedIds.has(candidate.app_id) || !meetsLevel(metrics, level)) continue;
-          const categoryId = candidate.categoryIds.find((id: string) => (counts().get(id) || 0) < 10);
-          if (categoryId) {
-            try { await addRecommendation(await hydrate(candidate), candidate, categoryId, level); }
-            catch (error) { console.warn(`Steam review recheck failed for ${candidate.app_id}: ${error instanceof Error ? error.message : 'unknown error'}`); }
-          }
-        }
-      }
-    }
-
-    // At the 15-request daily ceiling, fill remaining slots from the genre-only pool, without more AI or Steam review calls.
-    if (requestLimitReached) {
-      const fallbackPool = candidates.filter((candidate) => !selectedIds.has(candidate.app_id));
-      for (const category of categories) {
-        while ((counts().get(category.id) || 0) < 10) {
-          const possible = fallbackPool.filter((candidate) => candidate.categoryIds.includes(category.id) && !selectedIds.has(candidate.app_id));
-          if (!possible.length) break;
-          const candidate = possible[Math.floor(Math.random() * possible.length)];
-          const detail = candidate.detail; const price = detail.price_overview || null; const isFree = !!detail.is_free;
-          const steamCategories = (detail.categories || []).map((item: any) => item.description);
-          const game = savedGames.get(candidate.app_id) || {
-            app_id: candidate.app_id, name: detail.name, header_image: detail.header_image || null, genres: candidate.genres,
-            description: String(detail.short_description || '').replace(/<[^>]*>/g, ' ').slice(0, 4000), release_date: detail.release_date?.date || null,
-            release_coming_soon: !!detail.release_date?.coming_soon, final_price: isFree ? 0 : price ? Math.round(price.final / 100) : null,
-            original_price: isFree ? 0 : price ? Math.round(price.initial / 100) : null, discount_percent: price?.discount_percent ?? 0, discount_end: null,
-            early_access: !!detail.is_early_access, korean_supported: /(korean|한국어)/i.test(String(detail.supported_languages || '')),
-            steam_url: `https://store.steampowered.com/app/${candidate.app_id}/?l=koreana`, review_count: null, positive_count: null,
-            positive_percent: null, multiplayer: steamCategories.some((value: string) => multiplayerPattern.test(value)), supported_languages: String(detail.supported_languages || ''),
-            steam_categories: steamCategories, physicality_score: 0.5, analysis_version: 'genre-only-fallback', review_sample_hash: null,
-            review_sampled_at: null, ai_category_name: null, ai_genre_tags: [], ai_summary: null, ai_review_summary: null,
-            physical_difficulty: null, control_difficulty: null, ai_input_hash: null, ai_analyzed_at: null, updated_at: new Date().toISOString(),
-          };
-          savedGames.set(game.app_id, game);
-          selected.push({ app_id: game.app_id, category_id: category.id, is_new_release: false, fallback_level: 5 });
-          selectedIds.add(game.app_id);
-        }
-      }
-    }
-    if (!selected.length) throw new Error('No recommendation candidates qualified. Existing recommendations were kept.');
     for (const category of categories) {
       selected.filter((row) => row.category_id === category.id).forEach((row, position) => { row.position = position; });
     }
     const games = [...savedGames.values()].map((game) => { const { reviews, ...catalogRow } = game; return catalogRow; });
+    const categoryResults = categories.map((category: any) => ({
+      category_id: category.id, category_name: category.name, candidate_count: categoryCandidateCounts.get(category.id) || 0,
+      qualified_count: qualifiedCategoryCounts.get(category.id) || 0, recommendation_count: selected.filter((row) => row.category_id === category.id).length,
+    }));
+    const historicallyExcludedCount = discoveredIds.filter((id) => historyIds.has(id)).length;
+    const registeredExcludedCount = discoveredIds.filter((id) => registeredIds.has(id)).length;
+    const emptyCategoryReasons = Object.fromEntries(categoryResults.filter((row: any) => row.recommendation_count === 0).map((row: any) => [row.category_name,
+      row.candidate_count === 0 ? (candidates.length > 0 ? 'no_safely_categorized_candidates'
+        : discoveredIds.length === 0 ? 'no_candidates_discovered'
+          : candidateIds.length === 0 && historicallyExcludedCount === discoveredIds.length ? 'all_candidates_previously_recommended'
+            : candidateIds.length === 0 && availableIds.length === 0 ? 'all_candidates_registered_or_historically_excluded'
+              : 'no_safely_categorized_candidates')
+        : row.qualified_count === 0 ? 'no_candidates_met_fixed_recommendation_criteria' : 'qualified_candidates_allocated_to_full_or_better_filled_categories']));
+    runDetails = {
+      day, discovered_app_ids: discoveredIds.length, historically_excluded: historicallyExcludedCount,
+      registered_excluded: registeredExcludedCount, candidate_ids_available: candidatePool.available,
+      candidate_ids_considered: candidateIds.length, candidate_limit: MAX_RECOMMENDATION_CANDIDATES,
+      candidate_limit_reached: candidatePool.available > MAX_RECOMMENDATION_CANDIDATES, candidates: candidates.length,
+      candidate_source_exhausted: candidatePool.available <= MAX_RECOMMENDATION_CANDIDATES,
+      candidate_source_status: candidatePool.available === 0 ? 'no_new_candidates_after_exclusions'
+        : candidatePool.available > MAX_RECOMMENDATION_CANDIDATES ? 'limited_to_200_candidates' : 'all_available_candidates_included',
+      inspected: inspected.length, strict_qualified: new Set(inspected.filter(({ metrics }) => meetsFixedRecommendationCriteria(metrics)).map(({ candidate }) => candidate.app_id)).size,
+      recommendations: selected.length, category_results: categoryResults, empty_category_reasons: emptyCategoryReasons,
+      ai_requests_today: dailyAiRequests, request_limit_reached: requestLimitReached,
+      ai_analyzed: games.filter((game) => game.ai_analyzed_at).length, ai_failed_batches: aiFailedBatches,
+      criteria_relaxed: false, genre_only_fallbacks: 0,
+    };
     const { data: commit, error: commitError } = await db.rpc('commit_daily_recommendations', { p_day: day, p_rows: selected, p_catalog: games });
     if (commitError || !commit?.ok) throw commitError || new Error(commit?.message || 'Atomic catalog and recommendation update failed');
-    await db.from('refresh_runs').update({ status: 'succeeded', finished_at: new Date().toISOString(), details: {
-      candidates: candidates.length, inspected: inspected.length, recommendations: selected.length, day,
-      ai_analyzed: games.filter((game) => game.ai_analyzed_at).length, ai_failed_batches: aiFailedBatches,
-      ai_requests_today: dailyAiRequests, request_limit_reached: requestLimitReached, genre_only_fallbacks: selected.filter((row) => row.fallback_level === 5).length,
-    } }).eq('id', run.id);
+    await db.from('refresh_runs').update({ status: 'succeeded', finished_at: new Date().toISOString(), details: runDetails }).eq('id', run.id);
     return Response.json({ ok: true, candidates: candidates.length, inspected: inspected.length, recommendations: selected.length, ai_requests_today: dailyAiRequests, request_limit_reached: requestLimitReached, day }, { headers: cors });
   } catch (error) {
-    await db.from('refresh_runs').update({ status: 'failed', finished_at: new Date().toISOString(), error: String((error as any)?.message || error) }).eq('id', run?.id);
+    await db.from('refresh_runs').update({ status: 'failed', finished_at: new Date().toISOString(), error: String((error as any)?.message || error), details: runDetails }).eq('id', run?.id);
     return Response.json({ ok: false, error: String((error as any)?.message || error) }, { status: 500, headers: cors });
   }
 });
