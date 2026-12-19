@@ -118,14 +118,19 @@ Deno.serve(async (request) => {
     const knownById = new Map((known || []).map((row: any) => [Number(row.app_id), row]));
 
     const candidates: any[] = [];
+    const candidateAudit = new Map(candidateIds.map((id) => [id, {
+      app_id: id, stage: 'detail_pending', rejection_reasons: [] as string[],
+    }]));
     async function collect() {
       const idsToFetch = candidateIds;
       const fetched = await pool(idsToFetch, 4, async (id) => {
+        const audit = candidateAudit.get(id)!;
         try {
           const url = new URL('https://store.steampowered.com/api/appdetails');
           url.search = new URLSearchParams({ appids: String(id), cc: 'kr', l: 'koreana' }).toString();
           const body = await getJson(url.toString()); const root = body[String(id)];
-          if (!root?.success || root.data?.type !== 'game') return null;
+          if (!root?.success) { audit.stage = 'detail_unavailable'; audit.rejection_reasons = ['steam_detail_unavailable']; return null; }
+          if (root.data?.type !== 'game') { audit.stage = 'not_a_game'; audit.rejection_reasons = ['not_a_game']; return null; }
           const source = root.data;
           const genres = (source.genres || []).map((item: any) => item.description);
           const detail = {
@@ -135,8 +140,19 @@ Deno.serve(async (request) => {
             supported_languages: String(source.supported_languages || ''),
           };
           const steamCategories = (detail.categories || []).map((item: any) => item.description);
-          return { app_id: id, name: detail.name, detail, genres, old: knownById.get(id) || null, categoryIds: categoriesForGenres(genres, steamCategories, categories) };
-        } catch (error) { console.warn(`Steam candidate detail failed for ${id}: ${error instanceof Error ? error.message : 'unknown error'}`); return null; }
+          const categoryIds = categoriesForGenres(genres, steamCategories, categories);
+          audit.name = detail.name;
+          audit.stage = categoryIds.length ? 'awaiting_review' : 'no_safe_category';
+          audit.category_names = categories.filter((category: any) => categoryIds.includes(category.id)).map((category: any) => category.name);
+          if (!categoryIds.length) audit.rejection_reasons = ['no_safe_category'];
+          return { app_id: id, name: detail.name, detail, genres, old: knownById.get(id) || null, categoryIds };
+        } catch (error) {
+          const code = Number((error as any)?.status) || null;
+          audit.stage = 'detail_request_failed'; audit.error_status = code;
+          audit.rejection_reasons = ['steam_detail_request_failed'];
+          console.warn(`Steam candidate detail failed for ${id}: ${error instanceof Error ? error.message : 'unknown error'}`);
+          return null;
+        }
       });
       candidates.push(...fetched.filter(Boolean));
     }
@@ -219,15 +235,30 @@ Deno.serve(async (request) => {
     }
     async function scanCandidates(batch: any[]) {
       for (const candidate of batch) {
+        const audit = candidateAudit.get(candidate.app_id)!;
         if (!candidate.categoryIds.length) continue;
         let game: any;
         try { game = await hydrate(candidate); } catch (error) {
+          audit.stage = 'review_request_failed';
+          audit.error_status = Number((error as any)?.status) || null;
+          audit.rejection_reasons = ['steam_review_request_failed'];
           console.warn(`Steam review check failed for ${candidate.app_id}: ${error instanceof Error ? error.message : 'unknown error'}`);
           continue;
         }
         reviewedGames.set(game.app_id, game);
         inspected.push({ candidate, metrics: game });
-        if (meetsFixedRecommendationCriteria(game)) {
+        audit.metrics = {
+          review_count: game.review_count, positive_percent: game.positive_percent,
+          multiplayer: game.multiplayer, korean_supported: game.korean_supported,
+        };
+        audit.rejection_reasons = [
+          ...(game.multiplayer !== true ? ['not_multiplayer'] : []),
+          ...(game.review_count < 1000 ? ['fewer_than_1000_reviews'] : []),
+          ...(game.positive_percent === null || game.positive_percent < 50 ? ['positive_rate_below_50_percent'] : []),
+          ...(game.korean_supported !== true ? ['korean_not_supported'] : []),
+        ];
+        audit.stage = audit.rejection_reasons.length ? 'rejected_by_fixed_criteria' : 'qualified';
+        if (audit.stage === 'qualified') {
           for (const id of candidate.categoryIds) qualifiedCategoryCounts.set(id, (qualifiedCategoryCounts.get(id) || 0) + 1);
         }
       }
@@ -242,7 +273,11 @@ Deno.serve(async (request) => {
     for (const row of selectedRows) {
       const candidate = candidateById.get(Number(row.app_id));
       const game = reviewedGames.get(Number(row.app_id));
-      if (candidate && game) await addRecommendation(game, candidate, row.category_id, row.fallback_level);
+      if (candidate && game) {
+        candidateAudit.get(Number(row.app_id))!.stage = 'recommended';
+        candidateAudit.get(Number(row.app_id))!.selected_category = categories.find((category: any) => category.id === row.category_id)?.name || null;
+        await addRecommendation(game, candidate, row.category_id, row.fallback_level);
+      }
     }
     for (const category of categories) {
       selected.filter((row) => row.category_id === category.id).forEach((row, position) => { row.position = position; });
@@ -271,6 +306,7 @@ Deno.serve(async (request) => {
         : candidatePool.available > MAX_RECOMMENDATION_CANDIDATES ? 'limited_to_200_candidates' : 'all_available_candidates_included',
       inspected: inspected.length, strict_qualified: new Set(inspected.filter(({ metrics }) => meetsFixedRecommendationCriteria(metrics)).map(({ candidate }) => candidate.app_id)).size,
       recommendations: selected.length, category_results: categoryResults, empty_category_reasons: emptyCategoryReasons,
+      candidate_audit: [...candidateAudit.values()],
       ai_requests_today: dailyAiRequests, request_limit_reached: requestLimitReached,
       ai_analyzed: games.filter((game) => game.ai_analyzed_at).length, ai_failed_batches: aiFailedBatches,
       criteria_relaxed: false, genre_only_fallbacks: 0,

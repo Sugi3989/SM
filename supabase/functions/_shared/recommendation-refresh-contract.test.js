@@ -76,3 +76,14 @@ test('refresh records candidate, category, empty-reason, and AI-limit diagnostic
     assert.ok(source.includes(`${field}:`), `missing run detail: ${field}`);
   }
 });
+
+test('refresh stores per-candidate stages and fixed-criteria rejection reasons without review text', async () => {
+  const source = await readFile(refreshUrl, 'utf8');
+  for (const field of ['candidate_audit', 'no_safe_category', 'detail_request_failed', 'review_request_failed', 'rejected_by_fixed_criteria', 'fewer_than_1000_reviews', 'positive_rate_below_50_percent', 'not_multiplayer', 'korean_not_supported']) {
+    assert.ok(source.includes(field), `missing candidate audit detail: ${field}`);
+  }
+  assert.match(source, /review_count:\s*game\.review_count/);
+  assert.match(source, /positive_percent:\s*game\.positive_percent/);
+  assert.match(source, /multiplayer:\s*game\.multiplayer/);
+  assert.match(source, /korean_supported:\s*game\.korean_supported/);
+});
