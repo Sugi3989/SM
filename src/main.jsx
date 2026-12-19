@@ -4,7 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { DndContext, PointerSensor, TouchSensor, useSensor, useSensors, closestCenter } from '@dnd-kit/core';
 import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Search, Plus, GripVertical, ExternalLink, Trash2, Gamepad2, Sparkles, AlertCircle } from 'lucide-react';
+import { Search, Plus, GripVertical, ExternalLink, Trash2, Gamepad2, Sparkles, AlertCircle, RefreshCw } from 'lucide-react';
 import './style.css';
 import './ai.css';
 
@@ -121,6 +121,7 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [recommendationRefreshing, setRecommendationRefreshing] = useState(false);
   const [categoryOpen, setCategoryOpen] = useState(false);
   const [categoryDraft, setCategoryDraft] = useState('Action');
   const [registerTarget, setRegisterTarget] = useState(null);
@@ -175,6 +176,22 @@ function App() {
     } catch (error) {
       setNotice(error.message || '게임을 등록할 수 없습니다.');
     } finally { setBusy(false); }
+  }
+
+  async function refreshRecommendations() {
+    if (!supabase || recommendationRefreshing || busy) return;
+    if (!window.confirm('지금 추천 목록을 새로 갱신할까요? 모든 방문자에게 새 목록이 표시됩니다.')) return;
+    setRecommendationRefreshing(true);
+    setNotice('추천 목록을 갱신하고 있습니다. 완료될 때까지 잠시 기다려 주세요.');
+    try {
+      const { data, error } = await supabase.functions.invoke('refresh-recommendations-test', { body: {} });
+      if (error) throw error;
+      if (!data?.ok) throw Error(data?.error || '추천 목록을 갱신하지 못했습니다.');
+      setNotice('추천 목록을 갱신했습니다.');
+      await refresh();
+    } catch (error) {
+      setNotice(error.message || '추천 목록을 갱신하지 못했습니다.');
+    } finally { setRecommendationRefreshing(false); }
   }
 
   async function removeGame(game) {
@@ -258,7 +275,7 @@ function App() {
           </SortableContext>
         </DndContext>}
     </section> : <section>
-      <div className="section-title recommendation-title"><div className="recommendation-heading"><h2>오늘의 추천</h2><span>오전 9시 이후 갱신</span></div><button className="add-category" onClick={openCategoryDialog}><Plus size={16} /> 카테고리 추가</button></div>
+      <div className="section-title recommendation-title"><div className="recommendation-heading"><h2>오늘의 추천</h2><span>오전 9시 이후 갱신</span></div><div className="recommendation-controls"><button className="refresh-recommendations" onClick={refreshRecommendations} disabled={!supabase || busy || recommendationRefreshing} title="추천 목록 새로 고침"><RefreshCw size={15} className={recommendationRefreshing ? 'is-spinning' : ''} /><span>{recommendationRefreshing ? '갱신 중…' : '새로 고침'}</span></button><button className="add-category" onClick={openCategoryDialog}><Plus size={16} /> 카테고리 추가</button></div></div>
       {!recommendations.length
         ? <div className="empty"><Sparkles size={34} /><b>추천 목록이 아직 준비되지 않았어요</b><span>Supabase Cron 설정 후 후보를 찾으면 자동으로 표시됩니다.</span></div>
         : categories.map((category) => {

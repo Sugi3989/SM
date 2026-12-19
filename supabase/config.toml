@@ -4,3 +4,7 @@ verify_jwt = false
 verify_jwt = false
 [functions.refresh-recommendations]
 verify_jwt = false
+
+# Temporary public proxy for the recommendation refresh button in the web app.
+[functions.refresh-recommendations-test]
+verify_jwt = false
